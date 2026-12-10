@@ -21,6 +21,8 @@ ENV
 .21st/
 .agents/
 .claude/
+.opencode/
+.codex/
 .venv/
 # IDE
 .vscode/

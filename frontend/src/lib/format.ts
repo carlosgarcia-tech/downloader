@@ -1,13 +1,17 @@
-export function formatSpeed(bytesPerSec?: number): string {
-  if (!bytesPerSec) return '';
-  const kb = bytesPerSec / 1024;
+export function formatSpeed(bytesPerSecond?: number): string {
+  if (!bytesPerSecond || bytesPerSecond <= 0) return "";
+  const kb = bytesPerSecond / 1024;
   if (kb < 1024) return `${Math.round(kb)} KB/s`;
   return `${(kb / 1024).toFixed(1)} MB/s`;
 }
 
 export function formatEta(seconds?: number): string {
-  if (!seconds || seconds < 0) return '';
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${s.toString().padStart(2, '0')}`;
+  if (seconds === undefined || seconds < 0) return "";
+  const minutes = Math.floor(seconds / 60);
+  const remainder = Math.floor(seconds % 60);
+  return `${minutes}:${remainder.toString().padStart(2, "0")}`;
+}
+
+export function formatPercent(value: number): string {
+  return `${Math.round(Math.max(0, Math.min(100, value)))}%`;
 }

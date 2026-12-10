@@ -1,36 +1,48 @@
-import logging
+"""FFmpeg availability check."""
+
+import shutil
 import subprocess
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class FFmpegNotFoundError(RuntimeError):
-    pass
+    """Raised when ffmpeg is not installed or not on PATH."""
 
 
 def verify_ffmpeg() -> Path:
-    for cmd in ("ffmpeg", "ffmpeg.exe"):
-        try:
-            result = subprocess.run(
-                [cmd, "-version"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                logger.info("FFmpeg found: %s", cmd)
-                return Path(cmd)
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            continue
+    """Return the ffmpeg executable path or raise :class:`FFmpegNotFoundError`.
 
-    raise FFmpegNotFoundError(
-        "FFmpeg no encontrado en PATH. Instálalo:\n"
-        "  - Windows: winget install ffmpeg\n"
-        "  - Mac: brew install ffmpeg\n"
-        "  - Linux: sudo apt install ffmpeg"
-    )
+    Raises:
+        FFmpegNotFoundError: ffmpeg is missing or cannot be executed.
+    """
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise FFmpegNotFoundError(
+            "FFmpeg no encontrado en PATH. Instálalo:\n"
+            "  - Windows: winget install ffmpeg\n"
+            "  - Mac: brew install ffmpeg\n"
+            "  - Linux: sudo apt install ffmpeg"
+        )
 
+    try:
+        result = subprocess.run(
+            [executable, "-version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise FFmpegNotFoundError(f"No se pudo ejecutar FFmpeg: {exc}") from exc
 
-def get_ffmpeg_path() -> Path:
-    return verify_ffmpeg()
+    if result.returncode != 0:
+        raise FFmpegNotFoundError(
+            f"FFmpeg respondió con código {result.returncode}: {result.stderr.strip()}"
+        )
+
+    logger.info("FFmpeg found: %s", executable)
+    return Path(executable)

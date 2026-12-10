@@ -3,82 +3,86 @@ from pydantic import ValidationError
 
 from app.models.job import (
     AudioFormat,
+    AudioQuality,
     DownloadMode,
     Job,
     JobCreate,
-    JobParams,
     JobStatus,
     VideoQuality,
+    sanitize_folder,
 )
 
 
-class TestJobModels:
-    def test_download_mode_enum(self):
+class TestEnums:
+    def test_download_mode(self):
         assert DownloadMode.AUDIO == "audio"
         assert DownloadMode.VIDEO == "video"
 
-    def test_audio_format_enum(self):
+    def test_audio_format(self):
         assert AudioFormat.MP3 == "mp3"
         assert AudioFormat.M4A == "m4a"
         assert AudioFormat.FLAC == "flac"
 
-    def test_video_quality_enum(self):
+    def test_audio_quality(self):
+        assert AudioQuality.Q320 == "320"
+        assert AudioQuality.Q128 == "128"
+
+    def test_video_quality(self):
         assert VideoQuality.BEST == "best"
         assert VideoQuality.Q1080 == "1080"
         assert VideoQuality.Q720 == "720"
 
-    def test_job_params_valid(self):
-        params = JobParams(
-            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            mode=DownloadMode.AUDIO,
-            audio_format=AudioFormat.MP3,
-            audio_quality="320",
-            video_quality=VideoQuality.BEST,
-            folder="test",
-        )
-        assert str(params.url) == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        assert params.folder == "test"
 
-    def test_job_params_sanitizes_folder(self):
-        params = JobParams(
-            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            mode=DownloadMode.AUDIO,
-            folder="test@#$%^&*()",
-        )
-        assert params.folder == "test"
+class TestSanitizeFolder:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("test", "test"),
+            ("test@#$%^&*()", "test"),
+            ("", ""),
+            ("../../etc", "etc"),
+            ("..", ""),
+            ("my.folder", "my.folder"),
+            ("  spaced  ", "spaced"),
+        ],
+    )
+    def test_sanitize(self, raw, expected):
+        assert sanitize_folder(raw) == expected
 
-    def test_job_params_empty_folder(self):
-        params = JobParams(
-            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            mode=DownloadMode.AUDIO,
-            folder="",
-        )
-        assert params.folder == ""
+    def test_max_length(self):
+        assert len(sanitize_folder("a" * 250)) == 100
 
-    def test_job_params_invalid_url(self):
-        with pytest.raises(ValidationError):
-            JobParams(
-                url="not-a-url",
-                mode=DownloadMode.AUDIO,
-            )
 
-    def test_job_params_invalid_domain(self):
-        # HttpUrl only validates URL format, not domain
-        # Domain validation is done in security.validate_url
-        params = JobParams(
-            url="https://evil.com/video",
-            mode=DownloadMode.AUDIO,
-        )
-        assert str(params.url) == "https://evil.com/video"
-
-    def test_job_create(self):
+class TestJobCreate:
+    def test_valid(self):
         create = JobCreate(
             urls="https://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://youtu.be/abc123",
             mode=DownloadMode.AUDIO,
         )
         assert len(create.urls.splitlines()) == 2
+        assert create.audio_format == AudioFormat.MP3
+        assert create.audio_quality == AudioQuality.Q320
+        assert create.video_quality == VideoQuality.BEST
 
-    def test_job_defaults(self):
+    def test_sanitizes_folder(self):
+        create = JobCreate(
+            urls="https://youtu.be/abc123",
+            mode=DownloadMode.AUDIO,
+            folder="../../escape",
+        )
+        assert create.folder == "escape"
+
+    def test_rejects_unknown_audio_quality(self):
+        with pytest.raises(ValidationError):
+            JobCreate(
+                urls="https://youtu.be/abc123",
+                mode=DownloadMode.AUDIO,
+                audio_quality="999",
+            )
+
+
+class TestJob:
+    def test_defaults(self):
         job = Job(
             url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             mode=DownloadMode.AUDIO,
@@ -86,18 +90,25 @@ class TestJobModels:
         assert job.status == JobStatus.QUEUED
         assert job.progress == 0.0
         assert job.audio_format == AudioFormat.MP3
-        assert job.audio_quality == "320"
+        assert job.audio_quality == AudioQuality.Q320
         assert job.video_quality == VideoQuality.BEST
-        assert job.id is not None
         assert len(job.id) == 8
 
-    def test_job_to_dict(self):
+    def test_sanitizes_folder(self):
+        job = Job(
+            url="https://youtu.be/abc123",
+            mode=DownloadMode.AUDIO,
+            folder="../../etc",
+        )
+        assert job.folder == "etc"
+
+    def test_to_dict(self):
         job = Job(
             url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             mode=DownloadMode.AUDIO,
         )
-        d = job.to_dict()
-        assert d["url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        assert d["mode"] == "audio"
-        assert d["status"] == "queued"
-        assert "id" in d
+        data = job.to_dict()
+        assert data["mode"] == "audio"
+        assert data["status"] == "queued"
+        assert data["audio_quality"] == "320"
+        assert "id" in data

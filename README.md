@@ -20,11 +20,11 @@ cola de descargas y progreso en vivo vía WebSocket.
 | Backend | FastAPI + uvicorn, yt-dlp, SQLAlchemy 2 (async) + SQLite, pydantic-settings |
 | Frontend | React 18 + TypeScript + Vite + Tailwind CSS 4 + framer-motion |
 | Comunicación | REST + WebSocket (`/ws`) para eventos de cola |
-| Tests | pytest + httpx (+ ruff / mypy como linters) |
+| Tests | pytest + httpx (backend) · Vitest (frontend) · ruff / mypy |
 
 ## Requisitos (para desarrollo local)
 
-1. **Python 3.9+** — [python.org](https://www.python.org/downloads/)
+1. **Python 3.12+** — [python.org](https://www.python.org/downloads/)
 2. **ffmpeg** — necesario para extraer audio (mp3/flac), fusionar video+audio
    y embeber carátulas.
    - Windows: `winget install ffmpeg` (o descarga desde ffmpeg.org y agrégalo al PATH)
@@ -101,8 +101,12 @@ estático en `/`.
 cd frontend
 npm install
 npm run dev      # servidor de desarrollo de Vite (proxy al backend)
+npm test         # tests unitarios de la lógica pura (Vitest)
 npm run build    # build de producción -> backend/frontend/
 ```
+
+El backend sirve ese build en `/`; no hace falta un servidor Node en
+producción.
 
 ## Uso
 
@@ -157,14 +161,19 @@ gzwave/
 │   ├── app/
 │   │   ├── api/           # Rutas REST + WebSocket
 │   │   ├── config.py      # Settings (pydantic-settings)
-│   │   ├── core/          # Logging, security (rate limiting)
-│   │   ├── models/        # Pydantic models (Job, Download)
+│   │   ├── core/          # Logging, security (rate limit + validación de URLs)
+│   │   ├── models/        # Modelos Pydantic (Job, enums, saneado de carpetas)
 │   │   └── services/      # download (yt-dlp), job_queue, ffmpeg
 │   ├── frontend/          # Build del frontend (generado, no editar a mano)
 │   ├── tests/             # pytest
 │   ├── main.py            # App FastAPI + lifespan
 │   └── pyproject.toml     # Config de paquete, ruff y mypy
 ├── frontend/              # Código fuente React + TS + Vite
+│   └── src/
+│       ├── components/    # Form, Queue, JobItem, PlaylistPreview, iconos SVG
+│       ├── hooks/         # WebSocket y toasts
+│       ├── lib/           # Lógica pura (URLs, estados, formato, cola)
+│       └── services/      # Cliente REST
 ├── downloads/             # Archivos descargados (volumen Docker)
 ├── data/                  # SQLite DB (volumen Docker)
 ├── Dockerfile             # Multi-stage build

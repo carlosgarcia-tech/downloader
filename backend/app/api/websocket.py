@@ -1,68 +1,78 @@
+"""WebSocket fan-out of queue snapshots."""
+
 import asyncio
-import logging
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from app.core.logging import get_logger
 from app.models.job import Job
 from app.services.job_queue import job_queue
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class ConnectionManager:
-    def __init__(self):
+    """Track connected WebSocket clients and broadcast snapshots."""
+
+    def __init__(self) -> None:
         self.active: list[WebSocket] = []
 
-    async def connect(self, ws: WebSocket):
-        await ws.accept()
-        self.active.append(ws)
+    async def connect(self, websocket: WebSocket) -> None:
+        """Accept and register a client."""
+        await websocket.accept()
+        self.active.append(websocket)
         logger.info("WebSocket connected, total: %d", len(self.active))
 
-    def disconnect(self, ws: WebSocket):
-        if ws in self.active:
-            self.active.remove(ws)
+    def disconnect(self, websocket: WebSocket) -> None:
+        """Remove a client if present."""
+        if websocket in self.active:
+            self.active.remove(websocket)
             logger.info("WebSocket disconnected, total: %d", len(self.active))
 
-    async def broadcast(self, jobs: list[Job]):
-        dead = []
-        for ws in self.active:
+    async def broadcast(self, jobs: list[Job]) -> None:
+        """Send a snapshot to every client, dropping dead connections."""
+        payload = [job.to_dict() for job in jobs]
+        dead: list[WebSocket] = []
+        for websocket in self.active:
             try:
-                await ws.send_json([job.to_dict() for job in jobs])
-            except Exception as e:
-                logger.debug("Broadcast failed for client, removing: %s", e)
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(ws)
-        if dead:
-            logger.debug("Cleaned %d dead WebSocket connections", len(dead))
+                await websocket.send_json(payload)
+            except Exception as exc:
+                logger.debug("Broadcast failed for client, removing: %s", exc)
+                dead.append(websocket)
+        for websocket in dead:
+            self.disconnect(websocket)
 
 
 manager = ConnectionManager()
 
 
-async def ws_endpoint(websocket: WebSocket):
+async def ws_endpoint(websocket: WebSocket) -> None:
+    """Push the current queue on connect and keep the socket open."""
     await manager.connect(websocket)
     try:
         jobs = await job_queue.list_all()
-        logger.info("WS client received %d jobs on connect", len(jobs))
         await websocket.send_json([job.to_dict() for job in jobs])
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(websocket)
-    except Exception as e:
-        logger.error("WebSocket error: %s", e)
+    except Exception as exc:
+        logger.error("WebSocket error: %s", exc)
         manager.disconnect(websocket)
 
 
-async def broadcast_loop():
-    last_sent = None
+async def broadcast_loop() -> None:
+    """Broadcast changed snapshots every 0.5s, skipping work with no clients."""
+    last_sent: list[Job] | None = None
     while True:
         try:
-            jobs = await job_queue.list_all()
-            if jobs != last_sent:
-                await manager.broadcast(jobs)
-                last_sent = jobs
-        except Exception as e:
-            logger.error("Broadcast loop error: %s", e)
+            if not manager.active:
+                last_sent = None
+            else:
+                jobs = await job_queue.list_all()
+                if jobs != last_sent:
+                    await manager.broadcast(jobs)
+                    last_sent = jobs
+        except Exception as exc:
+            logger.error("Broadcast loop error: %s", exc)
         await asyncio.sleep(0.5)

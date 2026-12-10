@@ -18,7 +18,10 @@ build
 venv
 env
 ENV
-
+.21st/
+.agents/
+.claude/
+.venv/
 # IDE
 .vscode/
 .idea/

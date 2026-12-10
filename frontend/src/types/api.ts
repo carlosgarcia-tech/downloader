@@ -1,18 +1,24 @@
-export type DownloadMode = 'audio' | 'video';
-export type AudioFormat = 'mp3' | 'm4a' | 'flac';
-export type VideoQuality = 'best' | '2160' | '1440' | '1080' | '720' | '480';
-export type JobStatus = 'queued' | 'starting' | 'downloading' | 'processing' | 'completed' | 'error' | 'cancelled';
+export type DownloadMode = "audio" | "video";
+export type AudioFormat = "mp3" | "m4a" | "flac";
+export type VideoQuality = "best" | "2160" | "1440" | "1080" | "720" | "480";
+export type JobStatus =
+  | "queued"
+  | "starting"
+  | "downloading"
+  | "processing"
+  | "completed"
+  | "error"
+  | "cancelled";
 
 export interface SongProgress {
   index: number;
   total: number;
   title: string;
-  status: JobStatus | 'pending';
+  status: JobStatus | "pending";
   progress: number;
   speed?: number;
   eta?: number;
   error?: string;
-  filePath?: string;
 }
 
 export interface Job {
@@ -55,24 +61,15 @@ export interface CreateJobResponse {
   created: string[];
 }
 
-export interface HealthResponse {
-  status: string;
+export interface ClearJobsResponse {
+  ok: boolean;
+  cleared: number;
 }
 
-export type ToastType = 'success' | 'error' | 'info' | 'warning';
+export type ToastType = "success" | "error" | "warning" | "info";
 
 export interface Toast {
   id: string;
   type: ToastType;
   message: string;
-  duration?: number;
-}
-
-export interface LogEntry {
-  id: string;
-  timestamp: Date;
-  level: 'debug' | 'info' | 'warn' | 'error';
-  jobId?: string;
-  message: string;
-  meta?: Record<string, unknown>;
 }

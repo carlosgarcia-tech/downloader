@@ -1,261 +1,291 @@
-'use client';
+import { useCallback, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { api } from "../services/api";
+import type { AudioFormat, CreateJobRequest, VideoQuality } from "../types/api";
+import { invalidUrls, parseUrls } from "../lib/urls";
+import { pluralize } from "../lib/text";
+import { cn } from "../lib/utils";
+import { useToast } from "../hooks/useToast";
+import {
+  AlertIcon,
+  ClipboardIcon,
+  DownloadIcon,
+  LinkIcon,
+  MusicIcon,
+  SpinnerIcon,
+  VideoIcon,
+  XIcon,
+} from "./icons";
 
-import { useState, useRef, useCallback, FormEvent } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { DownloadSimple, Link as LinkIcon, MonitorPlay, MusicNote, ArrowCounterClockwise, X, WarningCircle } from '@phosphor-icons/react';
-import { api } from '../services/api';
-import type { CreateJobRequest, AudioFormat, VideoQuality } from '../types/api';
+const AUDIO_FORMATS: AudioFormat[] = ["mp3", "m4a", "flac"];
+const AUDIO_QUALITIES = ["320", "256", "192", "128"];
+const VIDEO_QUALITIES: VideoQuality[] = ["best", "2160", "1440", "1080", "720", "480"];
 
-const AUDIO_FORMATS: AudioFormat[] = ['mp3', 'm4a', 'flac'];
-const AUDIO_QUALITIES = ['320', '256', '192', '128'];
-const VIDEO_QUALITIES: VideoQuality[] = ['best', '2160', '1440', '1080', '720', '480'];
-
-const PLACEHOLDER_URLS = `https://music.youtube.com/playlist?list=...
+const PLACEHOLDER = `https://music.youtube.com/playlist?list=...
 https://youtube.com/watch?v=...
 (uno por línea)`;
 
-export function Form() {
+const INITIAL_FORM: CreateJobRequest = {
+  urls: "",
+  mode: "audio",
+  audio_format: "mp3",
+  audio_quality: "320",
+  video_quality: "best",
+  folder: "",
+};
+
+const labelClass = "block text-xs font-medium tracking-wide text-[var(--text-label)]";
+
+interface FormProps {
+  onCreated?: () => void | Promise<void>;
+}
+
+export function Form({ onCreated }: FormProps) {
   const urlsRef = useRef<HTMLTextAreaElement>(null);
-  const reduced = !!useReducedMotion();
+  const reduced = Boolean(useReducedMotion());
+  const { showToast } = useToast();
+
+  const [form, setForm] = useState<CreateJobRequest>(INITIAL_FORM);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [urlCount, setUrlCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const [formData, setFormData] = useState<CreateJobRequest>({
-    urls: '',
-    mode: 'audio',
-    audio_format: 'mp3',
-    audio_quality: '320',
-    video_quality: 'best',
-    folder: '',
-  });
+  const urls = parseUrls(form.urls);
+
+  const appendUrls = useCallback((raw: string) => {
+    const incoming = parseUrls(raw);
+    if (incoming.length === 0) return;
+    setError(null);
+    setForm((current) => ({
+      ...current,
+      urls: parseUrls(`${current.urls}\n${incoming.join("\n")}`).join("\n"),
+    }));
+  }, []);
 
   const handlePaste = useCallback(async () => {
     try {
-      const text = await navigator.clipboard.readText();
-      if (text.trim()) {
-        const newUrls = text.trim().split('\n').map(u => u.trim()).filter(Boolean);
-        setFormData((prev) => ({
-          ...prev,
-          urls: prev.urls ? `${prev.urls}\n${newUrls.join('\n')}` : newUrls.join('\n'),
-        }));
-      }
+      appendUrls(await navigator.clipboard.readText());
     } catch {
-      // Silently fail - clipboard access denied
+      // Clipboard access denied — the user can still paste manually.
     }
-  }, []);
+  }, [appendUrls]);
 
-  const handleSubmit = useCallback(async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      setDragOver(false);
+      appendUrls(event.dataTransfer.getData("text/plain"));
+    },
+    [appendUrls],
+  );
 
-    if (!formData.urls.trim()) {
-      setError('Pega al menos un enlace de YouTube para empezar.');
-      urlsRef.current?.focus();
-      return;
-    }
+  const handleSubmit = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
 
-    const urls = formData.urls.split('\n').map(u => u.trim()).filter(Boolean);
-    const invalidUrls = urls.filter(u => {
-      try {
-        const url = new URL(u);
-        return !['youtube.com', 'youtu.be', 'music.youtube.com', 'www.youtube.com', 'm.youtube.com']
-          .some(domain => url.hostname.endsWith(domain));
-      } catch {
-        return true;
+      if (urls.length === 0) {
+        setError("Pega al menos un enlace de YouTube para empezar.");
+        urlsRef.current?.focus();
+        return;
       }
-    });
 
-    if (invalidUrls.length > 0) {
-      const shown = [...new Set(invalidUrls)].slice(0, 3).join(', ');
-      const extra = invalidUrls.length > 3 ? ` y ${invalidUrls.length - 3} más` : '';
-      setError(
-        `Solo se aceptan enlaces de YouTube o YouTube Music (youtube.com, youtu.be, music.youtube.com). Corrige: ${shown}${extra}`
-      );
-      urlsRef.current?.focus();
-      return;
-    }
+      const rejected = invalidUrls(urls);
+      if (rejected.length > 0) {
+        const shown = rejected.slice(0, 3).join(", ");
+        const extra = rejected.length > 3 ? ` y ${rejected.length - 3} más` : "";
+        setError(
+          `Solo se aceptan enlaces de YouTube o YouTube Music. Corrige: ${shown}${extra}`,
+        );
+        urlsRef.current?.focus();
+        return;
+      }
 
-    setError(null);
-    setIsSubmitting(true);
+      setError(null);
+      setIsSubmitting(true);
 
-    try {
-      await api.createJobs(formData);
-      setFormData((prev) => ({ ...prev, urls: '' }));
-      setUrlCount(0);
-    } catch (err) {
-      console.error('[Form] Failed to create jobs:', err);
-      setError('No se pudo encolar la descarga — reintenta en unos segundos.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [formData]);
+      try {
+        await api.createJobs({ ...form, urls: urls.join("\n") });
+        setForm((current) => ({ ...current, urls: "" }));
+        showToast("success", pluralize(urls.length, "descarga encolada", "descargas encoladas"));
+        await onCreated?.();
+      } catch (submitError) {
+        const message =
+          submitError instanceof Error
+            ? submitError.message
+            : "No se pudo encolar la descarga.";
+        setError(message);
+        showToast("error", message);
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [form, onCreated, showToast, urls],
+  );
 
-  const handleClearUrls = useCallback(() => {
-    setFormData((prev) => ({ ...prev, urls: '' }));
-    setUrlCount(0);
-    setError(null);
-  }, []);
+  const update = <K extends keyof CreateJobRequest>(
+    key: K,
+    value: CreateJobRequest[K],
+  ) => setForm((current) => ({ ...current, [key]: value }));
 
   return (
-    <form className="panel p-5" onSubmit={handleSubmit}>
-      <div className="space-y-6">
-        {/* URLs Section */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <label htmlFor="urls" className="font-bold text-text flex items-center gap-2 text-sm">
-              <LinkIcon weight="bold" size={16} className="text-action-strong" />
-              <span>Enlaces de YouTube / YouTube Music</span>
+    <form
+      className="glass rounded-[var(--radius-card)] p-5 sm:p-6"
+      onSubmit={handleSubmit}
+      noValidate
+    >
+      <div className="mb-5 flex items-start justify-between gap-3">
+        <div>
+          <p className="eyebrow">Nueva descarga</p>
+          <h2 className="mt-1 text-xl text-[var(--foreground)]">Pega tus enlaces</h2>
+        </div>
+        {form.urls && (
+          <button
+            type="button"
+            onClick={() => {
+              setForm((current) => ({ ...current, urls: "" }));
+              setError(null);
+            }}
+            disabled={isSubmitting}
+            className="press inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-[var(--text-muted)] transition-colors hover:bg-white/5 hover:text-[var(--foreground)] disabled:opacity-50"
+          >
+            <XIcon size={14} />
+            Limpiar
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-5">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor="urls" className={cn(labelClass, "flex items-center gap-2")}>
+              <LinkIcon size={15} />
+              Enlaces de YouTube / YouTube Music
             </label>
-            {formData.urls && (
-              <button
-                type="button"
-                onClick={handleClearUrls}
-                disabled={isSubmitting}
-                className="btn-ghost text-danger hover:text-danger"
-                aria-label="Limpiar enlaces"
-              >
-                <X weight="bold" size={15} />
-                <span>Limpiar</span>
-              </button>
+            {urls.length > 0 && (
+              <span className="glass-chip rounded-full px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+                {pluralize(urls.length, "enlace", "enlaces")}
+              </span>
             )}
           </div>
 
           <div
-            className={`relative transition-all duration-200 ${
-              dragOver ? 'ring-1 ring-action border border-action/40' : ''
-            }`}
+            className={cn(
+              "relative rounded-2xl transition-shadow",
+              dragOver && "ring-2 ring-white/25 ring-offset-2 ring-offset-[var(--background)]",
+            )}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={(event) => {
+              event.preventDefault();
+              setDragOver(false);
+            }}
+            onDrop={handleDrop}
           >
-            {/* Down receptacle with left icon */}
-            <LinkIcon
-              weight="bold"
-              size={16}
-              className="absolute left-3.5 top-3.5 text-text-dim pointer-events-none"
-            />
+            <span className="pointer-events-none absolute left-3.5 top-3.5 text-[var(--text-muted)]">
+              <LinkIcon size={16} />
+            </span>
             <textarea
               ref={urlsRef}
               id="urls"
               name="urls"
-              placeholder={PLACEHOLDER_URLS}
-              aria-invalid={!!error}
-              aria-describedby={error ? 'urls-error' : undefined}
               rows={4}
-              value={formData.urls}
-              onChange={(e) => {
+              value={form.urls}
+              placeholder={PLACEHOLDER}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "urls-error" : undefined}
+              onChange={(event) => {
                 setError(null);
-                setFormData(prev => ({ ...prev, urls: e.target.value }));
-                const urls = e.target.value.split('\n').map(u => u.trim()).filter(Boolean);
-                setUrlCount(urls.length);
+                update("urls", event.target.value);
               }}
-              onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDragOver(true); }}
-              onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setDragOver(false); }}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setDragOver(false);
-                const text = e.dataTransfer.getData('text/plain');
-                if (text.trim()) {
-                  const newUrls = text.trim().split('\n').map(u => u.trim()).filter(Boolean);
-                  setFormData((prev) => ({
-                    ...prev,
-                    urls: prev.urls ? `${prev.urls}\n${newUrls.join('\n')}` : newUrls.join('\n'),
-                  }));
-                }
-              }}
-              required
-              className="input resize-none pl-10 pb-11"
+              className="min-h-[7.5rem] w-full resize-none rounded-2xl border border-[var(--glass-border)] bg-white/5 pb-12 pl-10 pr-3 pt-3 font-mono text-xs leading-relaxed text-[var(--foreground)] placeholder:text-[var(--text-muted)] focus:border-[var(--glass-border-strong)] focus:bg-white/10 focus:outline-none"
             />
 
-            {/* Integrated paste button — bottom-right of the receptacle */}
             <button
               type="button"
               onClick={handlePaste}
               disabled={isSubmitting}
-              className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded border border-border bg-surface-raised text-text-muted hover:text-text hover:border-border-strong transition-colors"
-              aria-label="Pegar desde portapapeles"
+              aria-label="Pegar desde el portapapeles"
+              className="press glass-chip absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--foreground)] disabled:opacity-50"
             >
-              <ArrowCounterClockwise weight="bold" size={13} />
-              <span>Pegar</span>
+              <ClipboardIcon size={13} />
+              Pegar
             </button>
 
-            <AnimatePresence mode="wait">
+            <AnimatePresence>
               {dragOver && (
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.15 }}
-                  className="absolute inset-0 flex items-center justify-center pointer-events-none rounded-md bg-action-dim border border-dashed border-action"
+                  className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-white/25 bg-background/70 text-[var(--foreground)]"
                 >
-                  <div className="flex flex-col items-center gap-2 text-action-strong px-4">
-                    <DownloadSimple weight="fill" size={44} />
-                    <span className="font-bold">Suelta los enlaces aquí</span>
-                    <span className="text-text-dim text-xs font-mono">Se detectan playlists y álbumes automáticamente</span>
-                  </div>
+                  <DownloadIcon size={28} />
+                  <span className="text-sm font-medium">Suelta los enlaces aquí</span>
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Playlists y álbumes se detectan solos
+                  </span>
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
 
-          {error && (
-            <p
-              id="urls-error"
-              role="alert"
-              className="flex items-start gap-1.5 px-1 text-xs text-danger break-words animate-fade-in"
-            >
-              <WarningCircle weight="bold" size={14} className="flex-shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </p>
-          )}
-
-          {urlCount > 0 && (
-            <div className="flex items-center justify-between px-3 py-2 bg-surface-raised rounded-lg border border-border animate-slide-up">
-              <div className="flex items-center gap-2 text-sm text-text-muted font-mono">
-                <span className="w-1.5 h-1.5 rounded-full bg-action animate-dot-pulse" />
-                <span>{urlCount} enlace{urlCount > 1 ? 's' : ''} detectado{urlCount > 1 ? 's' : ''}</span>
-              </div>
-            </div>
-          )}
+          <AnimatePresence>
+            {error && (
+              <motion.p
+                id="urls-error"
+                role="alert"
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex items-start gap-1.5 text-xs text-[var(--danger)]"
+              >
+                <AlertIcon size={14} className="mt-0.5 shrink-0" />
+                <span className="break-words">{error}</span>
+              </motion.p>
+            )}
+          </AnimatePresence>
         </div>
 
-        {/* Mode Selection — physical segmented control */}
-        <div className="space-y-4">
-          <label className="font-bold text-text text-sm">Modo de descarga</label>
-
+        <div className="space-y-2">
+          <span className={labelClass}>Modo de descarga</span>
           <div
-            className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-input shadow-inset-deep"
+            className="glass-chip grid grid-cols-2 gap-1 rounded-2xl p-1"
             role="radiogroup"
             aria-label="Modo de descarga"
           >
-            {(['audio', 'video'] as const).map((mode) => {
-              const active = formData.mode === mode;
+            {(["audio", "video"] as const).map((mode) => {
+              const active = form.mode === mode;
               return (
                 <button
                   key={mode}
                   type="button"
-                  onClick={() => setFormData(prev => ({ ...prev, mode }))}
                   role="radio"
                   aria-checked={active}
-                  className="relative flex items-center justify-center gap-2.5 py-3 rounded-md text-sm font-bold transition-colors duration-150"
+                  onClick={() => update("mode", mode)}
+                  className={cn(
+                    "relative flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors",
+                    active
+                      ? "text-[var(--foreground)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                  )}
                 >
                   {active && (
                     <motion.span
-                      layoutId="mode-thumb"
-                      transition={reduced ? { duration: 0 } : { type: 'spring', stiffness: 500, damping: 40 }}
-                      className="absolute inset-0 rounded-md bg-surface-raised border border-border-strong shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
+                      layoutId="mode-pill"
                       aria-hidden="true"
+                      className="absolute inset-0 rounded-xl border border-white/[0.12] bg-white/[0.09]"
+                      transition={
+                        reduced
+                          ? { duration: 0 }
+                          : { type: "spring", stiffness: 500, damping: 40 }
+                      }
                     />
                   )}
-                  <span className={`relative flex items-center justify-center gap-2.5 transition-colors duration-150 ${active ? '' : 'text-text-dim hover:text-text-muted'}`}>
-                    {mode === 'audio' ? (
-                      <MusicNote weight={active ? 'fill' : 'regular'} size={18} className={active ? 'text-action-strong' : ''} />
-                    ) : (
-                      <MonitorPlay weight={active ? 'fill' : 'regular'} size={18} className={active ? 'text-action-strong' : ''} />
-                    )}
-                    <span className={active ? 'text-text' : ''}>{mode === 'audio' ? 'Audio' : 'Video'}</span>
-                    <span className="text-[10px] font-mono font-normal text-text-dim hidden sm:inline">
-                      {mode === 'audio' ? 'MP3 · M4A · FLAC' : 'MP4 hasta 4K'}
-                    </span>
+                  <span className="relative flex items-center gap-2">
+                    {mode === "audio" ? <MusicIcon size={16} /> : <VideoIcon size={16} />}
+                    {mode === "audio" ? "Audio" : "Video"}
                   </span>
                 </button>
               );
@@ -263,133 +293,121 @@ export function Form() {
           </div>
         </div>
 
-        {/* Options based on mode */}
-        <AnimatePresence mode="wait">
-          {formData.mode === 'audio' && (
+        <AnimatePresence mode="wait" initial={false}>
+          {form.mode === "audio" ? (
             <motion.div
-              key="audio-options"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-              className="space-y-4"
+              key="audio"
+              initial={reduced ? false : { opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2"
             >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="audio_format" className="block text-sm text-text-muted mb-1.5 font-bold">Formato</label>
-                  <select
-                    name="audio_format"
-                    id="audio_format"
-                    value={formData.audio_format}
-                    onChange={(e) => setFormData(prev => ({ ...prev, audio_format: e.target.value as AudioFormat }))}
-                    className="select input w-full"
-                  >
-                    {AUDIO_FORMATS.map((fmt) => (
-                      <option key={fmt} value={fmt}>{fmt.toUpperCase()}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="audio_quality" className="block text-sm text-text-muted mb-1.5 font-bold">Calidad</label>
-                  <select
-                    name="audio_quality"
-                    id="audio_quality"
-                    value={formData.audio_quality}
-                    onChange={(e) => setFormData(prev => ({ ...prev, audio_quality: e.target.value }))}
-                    className="select input w-full"
-                  >
-                    {AUDIO_QUALITIES.map((q) => (
-                      <option key={q} value={q}>{q} kbps</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {formData.mode === 'video' && (
-            <motion.div
-              key="video-options"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <div>
-                <label htmlFor="video_quality" className="block text-sm text-text-muted mb-1.5 font-bold">Calidad máxima</label>
+              <div className="space-y-1.5">
+                <label htmlFor="audio_format" className={labelClass}>
+                  Formato
+                </label>
                 <select
-                  name="video_quality"
-                  id="video_quality"
-                  value={formData.video_quality}
-                  onChange={(e) => setFormData(prev => ({ ...prev, video_quality: e.target.value as VideoQuality }))}
-                  className="select input max-w-xs w-full"
+                  id="audio_format"
+                  name="audio_format"
+                  className="select w-full"
+                  value={form.audio_format}
+                  onChange={(event) =>
+                    update("audio_format", event.target.value as AudioFormat)
+                  }
                 >
-                  {VIDEO_QUALITIES.map((q) => (
-                    <option key={q} value={q}>
-                      {q === 'best' ? 'Mejor calidad disponible' : `${q}p`}
+                  {AUDIO_FORMATS.map((format) => (
+                    <option key={format} value={format}>
+                      {format.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="audio_quality" className={labelClass}>
+                  Calidad
+                </label>
+                <select
+                  id="audio_quality"
+                  name="audio_quality"
+                  className="select w-full"
+                  value={form.audio_quality}
+                  onChange={(event) => update("audio_quality", event.target.value)}
+                >
+                  {AUDIO_QUALITIES.map((quality) => (
+                    <option key={quality} value={quality}>
+                      {quality} kbps
                     </option>
                   ))}
                 </select>
               </div>
             </motion.div>
+          ) : (
+            <motion.div
+              key="video"
+              initial={reduced ? false : { opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-1.5"
+            >
+              <label htmlFor="video_quality" className={labelClass}>
+                Calidad máxima
+              </label>
+              <select
+                id="video_quality"
+                name="video_quality"
+                className="select max-w-xs w-full"
+                value={form.video_quality}
+                onChange={(event) =>
+                  update("video_quality", event.target.value as VideoQuality)
+                }
+              >
+                {VIDEO_QUALITIES.map((quality) => (
+                  <option key={quality} value={quality}>
+                    {quality === "best" ? "Mejor calidad disponible" : `${quality}p`}
+                  </option>
+                ))}
+              </select>
+            </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Folder */}
-        <div className="space-y-2">
-          <label htmlFor="folder" className="font-bold text-text text-sm">Subcarpeta (opcional)</label>
+        <div className="space-y-1.5">
+          <label htmlFor="folder" className={labelClass}>
+            Subcarpeta <span className="text-[var(--text-muted)]">(opcional)</span>
+          </label>
           <input
-            type="text"
             id="folder"
             name="folder"
-            placeholder="ej. cumbias, ost-pelicula, mi-playlist..."
-            value={formData.folder}
-            onChange={(e) => setFormData(prev => ({ ...prev, folder: e.target.value }))}
-            className="input"
+            type="text"
+            value={form.folder}
+            placeholder="ej. cumbias, ost-pelicula, mi-playlist…"
+            onChange={(event) => update("folder", event.target.value)}
+            className="w-full"
           />
-          <p className="text-xs text-text-muted">
-            Se creará dentro de la carpeta de descargas. Solo caracteres alfanuméricos, espacios, guiones y puntos.
+          <p className="text-[11px] text-[var(--text-muted)]">
+            Se crea dentro de la carpeta de descargas. Solo letras, números,
+            espacios, guiones y puntos.
           </p>
         </div>
 
-        {/* Submit Button — massive CTA, carmine gradient, glow, physical press */}
         <button
           type="submit"
-          disabled={isSubmitting || !formData.urls.trim()}
-          className="btn-primary w-full py-4 text-lg relative overflow-hidden !rounded-lg"
+          disabled={isSubmitting || urls.length === 0}
+          className="press inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--primary)] px-6 py-3.5 text-base font-semibold text-[#0b0d11] transition-all duration-300 hover:-translate-y-1 hover:bg-[var(--primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/50 disabled:pointer-events-none disabled:opacity-50"
         >
-          <span className="relative flex items-center justify-center gap-3">
-            <AnimatePresence mode="wait">
-              {isSubmitting ? (
-                <motion.span
-                  key="loading"
-                  initial={{ opacity: 0, rotate: -90 }}
-                  animate={{ opacity: 1, rotate: 0 }}
-                  exit={{ opacity: 0, rotate: 90 }}
-                  transition={{ duration: 0.2 }}
-                  className="flex items-center gap-2 font-extrabold"
-                >
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="animate-spin">
-                    <circle cx="12" cy="12" r="10" strokeOpacity="0.25"/>
-                    <path d="M12 2a10 10 0 0 1 10 10"/>
-                  </svg>
-                  <span>Encolando...</span>
-                </motion.span>
-              ) : (
-                <motion.span
-                  key="default"
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 20 }}
-                  transition={{ duration: 0.2 }}
-                  className="flex items-center gap-3 font-extrabold"
-                >
-                  <DownloadSimple weight="bold" size={22} />
-                  <span>Descargar</span>
-                </motion.span>
-              )}
-            </AnimatePresence>
-          </span>
+          {isSubmitting ? (
+            <>
+              <SpinnerIcon size={20} />
+              Encolando…
+            </>
+          ) : (
+            <>
+              <DownloadIcon size={20} />
+              Descargar
+            </>
+          )}
         </button>
       </div>
     </form>

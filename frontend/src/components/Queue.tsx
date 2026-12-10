@@ -1,163 +1,183 @@
-'use client';
-
-import { useCallback, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { api } from '../services/api';
-import type { Job } from '../types/api';
-import { JobItem } from './JobItem';
-import { useToast } from '../hooks/useToast.tsx';
+import { useCallback, useMemo, type ReactNode } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { api } from "../services/api";
+import type { Job } from "../types/api";
+import { breakdownLabel, countJobs } from "../lib/jobs";
+import { pluralize } from "../lib/text";
+import { cn } from "../lib/utils";
+import { useToast } from "../hooks/useToast";
+import { JobItem } from "./JobItem";
+import {
+  AlertIcon,
+  CheckIcon,
+  ClockIcon,
+  PlaylistIcon,
+  SpinnerIcon,
+  TrashIcon,
+} from "./icons";
 
 interface QueueProps {
   jobs: Job[];
 }
 
-function buildBreakdown(jobs: Job[]): string {
-  const audioCount = jobs.filter(j => j.mode === 'audio').length;
-  const videoCount = jobs.filter(j => j.mode === 'video').length;
-  const parts: string[] = [];
-  if (audioCount > 0) parts.push(`${audioCount} cancion${audioCount > 1 ? 'es' : ''}`);
-  if (videoCount > 0) parts.push(`${videoCount} video${videoCount > 1 ? 's' : ''}`);
-  return parts.join(' · ') || `${jobs.length} elemento${jobs.length > 1 ? 's' : ''}`;
-}
-
 export function Queue({ jobs }: QueueProps) {
   const { showToast } = useToast();
+  const counts = countJobs(jobs);
+  const summary = useMemo(() => breakdownLabel(jobs), [jobs]);
+  const queuedIds = useMemo(
+    () => jobs.filter((job) => job.status === "queued").map((job) => job.id),
+    [jobs],
+  );
 
-  const handleCancel = useCallback(async (id: string) => {
-    try {
-      await api.cancelJob(id);
-      showToast('info', 'Descarga cancelada');
-    } catch {
-      showToast('error', 'No se pudo cancelar la descarga');
-    }
-  }, [showToast]);
+  const handleCancel = useCallback(
+    async (id: string) => {
+      try {
+        await api.cancelJob(id);
+        showToast("info", "Descarga cancelada");
+      } catch {
+        showToast("error", "No se pudo cancelar la descarga");
+      }
+    },
+    [showToast],
+  );
 
-  const handleRetry = useCallback(async (id: string) => {
-    try {
-      await api.retryJob(id);
-      showToast('success', 'Descarga reintentando — se retoma donde quedó');
-    } catch {
-      showToast('error', 'No se pudo reintentar la descarga');
-    }
-  }, [showToast]);
+  const handleRetry = useCallback(
+    async (id: string) => {
+      try {
+        await api.retryJob(id);
+        showToast("success", "Reintentando la descarga");
+      } catch {
+        showToast("error", "No se pudo reintentar la descarga");
+      }
+    },
+    [showToast],
+  );
 
   const handleClear = useCallback(async () => {
     try {
       const result = await api.clearFinished();
-      showToast('success', `${result.cleared} elemento${result.cleared > 1 ? 's' : ''} eliminado${result.cleared > 1 ? 's' : ''}`);
+      showToast(
+        "success",
+        pluralize(result.cleared, "elemento eliminado", "elementos eliminados"),
+      );
     } catch {
-      showToast('error', 'No se pudo limpiar la cola');
+      showToast("error", "No se pudo limpiar la cola");
     }
   }, [showToast]);
-
-  const completedCount = jobs.filter(j => j.status === 'completed').length;
-  const activeCount = jobs.filter(j => ['starting', 'downloading', 'processing'].includes(j.status)).length;
-  const errorCount = jobs.filter(j => j.status === 'error').length;
-  const pendingCount = jobs.filter(j => j.status === 'queued').length;
-
-  const breakdown = useMemo(() => buildBreakdown(jobs), [jobs]);
 
   if (jobs.length === 0) {
     return (
       <motion.section
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        className="py-12"
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+        className="glass mx-auto max-w-md rounded-[var(--radius-card)] px-8 py-12 text-center"
       >
-        <div className="text-center">
-          <img
-            src="/logo-hero.png"
-            alt=""
-            aria-hidden="true"
-            className="w-36 sm:w-40 mx-auto mb-2 mix-blend-screen drop-shadow-[0_0_24px_rgba(229,9,20,0.25)]"
-          />
-          <h2 className="font-display font-medium text-text/60 text-xl mb-1">Cola vacía</h2>
-          <p className="text-text-muted">Pega enlaces de YouTube Music arriba para empezar a descargar</p>
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--glass-border)] bg-[var(--plate)] text-[var(--text-muted)]">
+          <PlaylistIcon size={24} />
         </div>
+        <h2 className="text-lg text-[var(--foreground)]">Tu cola está vacía</h2>
+        <p className="mt-1 text-sm font-light text-[var(--text-secondary)]">
+          Pega enlaces de YouTube o YouTube Music arriba para empezar a descargar.
+        </p>
       </motion.section>
     );
   }
+
+  const finished = counts.completed + counts.error + counts.cancelled;
 
   return (
     <motion.section
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
       className="space-y-4"
     >
-      {/* Unified header */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div>
-          <div className="flex items-center gap-3 flex-wrap">
-            <h2 className="font-display font-semibold text-text text-lg">Cola de descargas</h2>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {activeCount > 0 && (
-                <span className="badge-downloading flex items-center gap-1.5">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="animate-spin">
-                    <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-                  </svg>
-                  {activeCount} activ{activeCount > 1 ? 'as' : 'o'}
-                </span>
-              )}
-              {completedCount > 0 && (
-                <span className="badge-completed flex items-center gap-1.5">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="20 6 9 17 4 12"/>
-                  </svg>
-                  {completedCount} list{completedCount > 1 ? 'os' : 'o'}
-                </span>
-              )}
-              {errorCount > 0 && (
-                <span className="badge-error flex items-center gap-1.5">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="10"/>
-                    <line x1="15" y1="9" x2="9" y2="15"/>
-                    <line x1="9" y1="9" x2="15" y2="15"/>
-                  </svg>
-                  {errorCount} error{errorCount > 1 ? 'es' : ''}
-                </span>
-              )}
-              {pendingCount > 0 && (
-                <span className="badge-queued flex items-center gap-1.5">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="10"/>
-                    <polyline points="12 6 12 12 16 14"/>
-                  </svg>
-                  {pendingCount} en cola
-                </span>
-              )}
-            </div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg text-[var(--foreground)]">Cola de descargas</h2>
+            {counts.active > 0 && (
+              <CountChip tone="active" icon={<SpinnerIcon size={12} />}>
+                {pluralize(counts.active, "activa", "activas")}
+              </CountChip>
+            )}
+            {counts.completed > 0 && (
+              <CountChip tone="success" icon={<CheckIcon size={12} />}>
+                {pluralize(counts.completed, "listo", "listos")}
+              </CountChip>
+            )}
+            {counts.error > 0 && (
+              <CountChip tone="danger" icon={<AlertIcon size={12} />}>
+                {counts.error === 1 ? "1 error" : `${counts.error} errores`}
+              </CountChip>
+            )}
+            {counts.queued > 0 && (
+              <CountChip tone="neutral" icon={<ClockIcon size={12} />}>
+                {counts.queued === 1 ? "1 en cola" : `${counts.queued} en cola`}
+              </CountChip>
+            )}
           </div>
-          <p className="text-text-muted text-sm font-mono mt-0.5">{breakdown}</p>
+          <p className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">{summary}</p>
         </div>
 
         <button
+          type="button"
           onClick={handleClear}
-          disabled={completedCount === 0 && errorCount === 0}
-          className="btn-ghost px-3 py-1.5 text-sm flex items-center gap-1.5"
+          disabled={finished === 0}
+          className="press glass-chip inline-flex min-h-11 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--foreground)] disabled:pointer-events-none disabled:opacity-40"
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="3 6 5 6 21 6"/>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-          </svg>
+          <TrashIcon size={14} />
           Limpiar terminadas
         </button>
       </div>
 
-      {/* Job list — exits/removals animate out even while reordering */}
-      <motion.div layout className="space-y-2">
+      <motion.ul layout className="space-y-2.5">
         <AnimatePresence initial={false}>
-          {jobs.map((job) => (
-            <JobItem
-              key={job.id}
-              job={job}
-              onCancel={handleCancel}
-              onRetry={handleRetry}
-              onOpenFolder={() => {}}
-              queuedIndex={job.status === 'queued' ? jobs.filter(j => j.status === 'queued').indexOf(job) : undefined}
-            />
-          ))}
+          {jobs.map((job) => {
+            const index = queuedIds.indexOf(job.id);
+            return (
+              <JobItem
+                key={job.id}
+                job={job}
+                queuedIndex={index >= 0 ? index : undefined}
+                onCancel={handleCancel}
+                onRetry={handleRetry}
+              />
+            );
+          })}
         </AnimatePresence>
-      </motion.div>
+      </motion.ul>
     </motion.section>
+  );
+}
+
+function CountChip({
+  tone,
+  icon,
+  children,
+}: {
+  tone: "active" | "success" | "danger" | "neutral";
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  const tones = {
+    active: "text-[var(--primary)] border-white/15 bg-white/[0.06]",
+    success:
+      "text-success border-success/25 bg-success-bg",
+    danger: "text-danger border-danger/25 bg-danger-bg",
+    neutral: "text-[var(--text-secondary)] border-white/10 bg-white/[0.04]",
+  } as const;
+
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] tracking-wide",
+        tones[tone],
+      )}
+    >
+      {icon}
+      {children}
+    </span>
   );
 }
